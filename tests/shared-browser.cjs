@@ -9,11 +9,16 @@ const { createReadStream } = require("node:fs");
 (async () => {
   const root = path.resolve("dist"),
     profile = await fs.mkdtemp(path.join(os.tmpdir(), "linux-course-"));
+  let failManifest = false;
   const server = createServer(async (req, res) => {
     try {
       let name = new URL(req.url, "http://local").pathname;
       if (!name.startsWith("/course/")) throw Error();
       name = name.slice("/course/".length) || "index.html";
+      if (failManifest && name.endsWith("/runtime/parts.json")) {
+        res.writeHead(503).end("Guest temporarily unavailable");
+        return;
+      }
       const file = path.resolve(root, name);
       if (!file.startsWith(root + path.sep)) throw Error();
       const info = await fs.stat(file);
@@ -50,6 +55,26 @@ const { createReadStream } = require("node:fs");
     p.on("pageerror", (e) => errors.push(e.message));
     return p;
   }
+  const screenshotDir = process.env.STATUS_EVIDENCE;
+  if (screenshotDir) await fs.mkdir(screenshotDir, { recursive: true });
+  async function capture(p, name) {
+    if (screenshotDir) await p.locator("header").screenshot({ path: path.join(screenshotDir, name + ".png") });
+  }
+  async function badge(p, tool, state, name, timeout = 30000) {
+    const control = p.locator("#" + tool + "-open");
+    await expect(control.locator(".lab-header-badge")).toHaveAttribute("data-badge", state, { timeout });
+    await expect(control).toHaveAccessibleName(name);
+    await expect(p.locator("#" + tool + "-open-announcement")).toHaveText(name);
+    const geometry = await control.locator(".lab-header-badge").evaluate(n => {
+      const style = getComputedStyle(n);
+      return [style.width, style.height, style.right, style.bottom, style.borderWidth, n.parentElement.getAttribute("aria-hidden")];
+    });
+    assert.deepEqual(geometry, ["15px", "15px", "-5px", "-3px", "2px", "true"]);
+  }
+  const runnerBadge = (p, state, description = state) =>
+    badge(p, "code-runner", state, "Code runner: " + description);
+  const offlineBadge = (p, state, description) =>
+    badge(p, "app-status", state, "App status and offline access: " + description);
   const example = require("./adapter-case.cjs");
   const errors = [];
   let online = true;
@@ -58,6 +83,10 @@ const { createReadStream } = require("node:fs");
     await p.goto(base + "#" + example.id);
     await expect(p.locator("#source")).toBeEnabled();
     assert.deepEqual(await p.locator('header .actions > button').evaluateAll(nodes=>nodes.map(n=>n.id)),['code-runner-open','app-status-open','theme']);
+    await runnerBadge(p, "neutral", "not yet initialised");
+    await expect(p.locator("#runner-summary")).toBeHidden();
+    await expect(p.locator("#code-runner-open .lab-runner-label")).toHaveText("Code runner");
+    await offlineBadge(p, "neutral", "not yet initialised");
     let guestRequests = 0;
     p.on("request", (r) => {
       if (/runtime\/(?:parts|libv86|v86|vmlinuz)/.test(r.url()))
@@ -71,7 +100,7 @@ const { createReadStream } = require("node:fs");
       0,
       "Cancelling first-use explanation must not start Linux",
     );
-    for (const width of [390, 820, 1440])
+    for (const width of [320, 360, 390, 820, 1440])
       for (const theme of ["light", "dark"]) {
         await p.setViewportSize({ width, height: 1000 });
         await p.evaluate(
@@ -84,10 +113,71 @@ const { createReadStream } = require("node:fs");
           ),
           false,
         );
-        for (const id of ["code-runner-open", "app-status-open", "theme"])
-          await expect(p.locator("#" + id)).toBeVisible();
+        for (const id of ["code-runner-open", "app-status-open", "theme"]) {
+          const button = p.locator("#" + id);
+          await expect(button).toBeVisible();
+          const r = await button.boundingBox();
+          assert.ok(r.width >= 48 && r.height >= 48 && r.x >= 0 && r.x + r.width <= width);
+        }
+        await runnerBadge(p, "neutral", "not yet initialised");
+        await capture(p, width + "-" + theme);
       }
+    // Use the actual Chromium appearance setting rather than CSS zoom or emulation.
+    await p.setViewportSize({ width: 1440, height: 900 });
+    const settings = await context.newPage();
+    await settings.goto("chrome://settings/appearance");
+    const zoom = settings.locator("select").filter({ has: settings.locator('option', { hasText: "200%" }) });
+    await zoom.selectOption({ label: "200%" });
+    await expect.poll(() => p.evaluate(() => devicePixelRatio)).toBe(2);
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    for (const theme of ["light", "dark"]) {
+      await p.evaluate(t => document.documentElement.dataset.theme = t, theme);
+      await capture(p, "native-zoom-200-" + theme);
+    }
+    await zoom.selectOption({ label: "100%" });
+    await settings.close();
     await p.setViewportSize({ width: 390, height: 900 });
+    await p.locator("#code-runner-open").focus();
+    await p.keyboard.press("Enter");
+    await expect(p.locator("#code-runner-dialog")).toBeVisible();
+    await p.keyboard.press("Escape");
+    await expect(p.locator("#code-runner-open")).toBeFocused();
+
+    // A real HTTP failure from the packaged guest manifest must be distinguished
+    // from a learner error. Retrying the same actual guest restores readiness.
+    console.log("Verified responsive matrix, actual browser settings 200% zoom and keyboard modal.");
+    // Use a fresh online context without a cache so the failed HTTP response
+    // cannot be recovered by an already-installed service worker.
+    const failureBrowser = await chromium.launch({ headless: true, executablePath: options.executablePath });
+    try {
+      const failureContext = await failureBrowser.newContext({ serviceWorkers: "block" });
+      const f = await failureContext.newPage();
+      await f.goto(base + "#" + example.id);
+      await expect(f.locator("#source")).toBeEnabled();
+      failManifest = true;
+      await f.locator("#code-runner-open").click();
+      await f.locator("[data-start]").click();
+      await expect(f.locator("#runner-error")).toContainText("guest manifest");
+      await f.locator("#code-runner-dialog [data-close]").click();
+      await expect(f.locator("#runtime-recovery-dialog")).toBeVisible();
+      await f.keyboard.press("Escape");
+      await runnerBadge(f, "unavailable");
+      await capture(f, "runner-unavailable");
+      failManifest = false;
+      // A new start in the same page clears the infrastructure failure only
+      // after the real Linux guest reaches its shell.
+      await f.locator("#code-runner-open").click();
+      await f.locator("[data-start]").click();
+      await expect(f.locator("#code-runner-open .lab-header-badge")).toHaveAttribute("data-badge", "busy");
+      await expect(f.locator("#runner-summary")).toHaveText("Ready", { timeout: 300000 });
+      await f.locator("#code-runner-dialog [data-close]").click();
+      await runnerBadge(f, "ready");
+      await capture(f, "runner-recovered-ready");
+      console.log("Verified actual HTTP 503 guest startup failure and successful retry.");
+    } finally {
+      failManifest = false;
+      await failureBrowser.close();
+    }
     await p.locator("#course-toggle").click();
     await p.locator("#course-panel li a").nth(1).focus();
     await p.keyboard.press("Escape");
@@ -100,11 +190,15 @@ const { createReadStream } = require("node:fs");
       { timeout: 60000 },
     );
     await p.locator("#download-update").click();
+    await expect(p.locator("#app-status-open .lab-header-badge")).toHaveAttribute("data-badge", "busy");
+    await capture(p, "offline-busy");
     await expect(p.locator("#offline-status")).toContainText(
       "Downloaded and ready to use offline",
       { timeout: 300000 },
     );
     await p.locator("#app-status-close").click();
+    await offlineBadge(p, "saved", "ready for offline use");
+    await capture(p, "offline-saved");
     console.log("Verified complete course saved before any guest start.");
     await context.close();
     context = null;
@@ -116,12 +210,20 @@ const { createReadStream } = require("node:fs");
     await p.goto(base + "#" + example.id);
     await expect(p.locator("#source")).toBeEnabled();
     await expect(p.locator("#lesson-complete")).toBeChecked();
+    await offlineBadge(p, "saved", "ready for offline use");
     await p.locator("#code-runner-open").click();
     await p.locator("[data-start]").click();
+    await p.locator("#code-runner-dialog [data-close]").click();
+    await runnerBadge(p, "busy");
+    await expect(p.locator(".lab-runner-icon .lab-header-badge svg")).toHaveCSS("animation-name", "lab-status-spin");
+    await p.emulateMedia({ reducedMotion: "reduce" });
+    await expect(p.locator(".lab-runner-icon .lab-header-badge svg")).toHaveCSS("animation-name", "none");
+    await capture(p, "runner-busy-reduced-motion");
     await expect(p.locator("#runner-summary")).toHaveText("Ready", {
       timeout: 300000,
     });
-    await p.locator("#code-runner-dialog [data-close]").click();
+    await runnerBadge(p, "ready");
+    await capture(p, "runner-cold-ready");
     await p.locator("#run").click();
     await expect(p.locator("#runner-summary")).toHaveText("Ready", {
       timeout: 180000,
@@ -135,6 +237,14 @@ const { createReadStream } = require("node:fs");
       "Cold guest run with server stopped:",
       (await p.locator("#terminal").textContent()).trim(),
     );
+    await runnerBadge(p, "ready");
+    const good = await p.locator("#source").inputValue();
+    await p.locator("#source").fill(good + "\nnot valid C;");
+    await p.locator("#run").click();
+    await expect(p.locator("#runtime-status")).toContainText("Build failed", { timeout: 180000 });
+    await runnerBadge(p, "ready");
+    await capture(p, "compile-error-ready");
+    await p.locator("#source").fill(good);
     await p.locator("#edit-step").click();
     if (example.variant)
       await p.locator("#variant").selectOption(example.variant);
@@ -165,11 +275,13 @@ const { createReadStream } = require("node:fs");
     await p.locator('#command').fill("printf '%s%s\\n' __MANUAL_ STARTED__; sleep 60");
     await p.locator('#shell button').click();
     await expect(p.locator('#runner-summary')).toHaveText('Shell running');
+    await runnerBadge(p, 'busy');
     await expect(p.locator('#shell-output')).toContainText('\n__MANUAL_STARTED__\n',{timeout:15000});
     await expect(p.locator('#shell-stop')).toBeEnabled();
     await p.locator('#shell-stop').click();
     await expect(p.locator('#command')).toBeEnabled({timeout:15000});
     await expect(p.locator('#runner-summary')).toHaveText('Ready');
+    await runnerBadge(p, 'ready');
 
     await p.locator("#command").fill("printf kept > /root/offline-proof.txt; sleep 1");
     await p.locator("#shell button").click();
@@ -180,6 +292,7 @@ const { createReadStream } = require("node:fs");
     await expect(p.locator("#runner-summary")).toHaveText("Stopped", {
       timeout: 120000,
     });
+    await runnerBadge(p, "neutral", "not yet initialised");
     await p.locator("[data-start]").click();
     await expect(p.locator("#runner-summary")).toHaveText("Ready", {
       timeout: 300000,
@@ -224,7 +337,7 @@ const { createReadStream } = require("node:fs");
     await expect(p.locator("#reference-list li p").first()).not.toBeEmpty();
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: 3 widths × 2 themes; native modal cancellation; explicit start acknowledgement; actual cold/offline starter+experiment; exclusive guest ownership; manual shell status/interrupt recovery; /root files saved/restored; preserved code, genuine output and completion; unvisited lesson sources/references.",
+      "PASS: 5 widths × 2 themes, real 200% browser zoom; native modal cancellation; explicit start acknowledgement; actual cold/offline starter+experiment; exclusive guest ownership; manual shell status/interrupt recovery; /root files saved/restored; preserved code, genuine output and completion; unvisited lesson sources/references.",
     );
   } catch(error){
     for(const page of context?.pages()||[])if(page.url().startsWith(base))console.error('Guest state at failure:',await page.locator('#shell-output').textContent().catch(()=>''),await page.locator('#runner-summary').textContent().catch(()=>''));

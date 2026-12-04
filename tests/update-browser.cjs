@@ -179,6 +179,7 @@ const { chromium, expect } = require("playwright/test"),
       { timeout: 30000 },
     );
     await expect(p.locator("#app-status-open [data-badge='update']")).toBeVisible();
+    await expect(p.locator("#app-status-open [data-badge='saved']")).toBeVisible();
     await p.locator("#download-update").click();
     await expect(p.locator("#restart-update")).toBeVisible({ timeout: 30000 });
     await q.evaluate(() => (window.veto = true));

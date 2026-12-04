@@ -178,6 +178,8 @@ export function mountCourseShell({ course, references, api }) {
     const state = api.state();
     $("saved-files-tools").hidden = state.ready || state.busy || stopping;
     $("runner-summary").textContent = stopping ? "Saving files" : state.phase;
+    $("code-runner-open").dataset.runnerState = stopping || state.busy
+      ? "busy" : state.ready ? "ready" : state.unavailable ? "unavailable" : "neutral";
     document.getElementById("runner-progress").hidden =
       !stopping && !state.busy;
     $("runner-detail").textContent = stopping
