@@ -29,7 +29,7 @@ const latestRuns = new Map();
 const earlierRuns = new Map();
 const key = 'linux-lab:' + course.slug + ':';
 let lesson, activeFile, selection = 0, sourceError = '';
-let vm, guestReady = false, resetting = false;
+let vm, guestReady = false, guestUnavailable = false, resetting = false;
 let activeRun, runNumber = 0, line = '', shellText = '';
 
 function read(keyName) {
@@ -536,6 +536,7 @@ async function bootLinux(run) {
   vm.serial0_send("PS1='"+shellPrompt+"'; export PS1\n");
   await guestCommand(vm,'true');
   guestReady = true;
+  guestUnavailable = false;
   window.labControls?.changed();
 }
 
@@ -595,6 +596,7 @@ runButton.onclick = async () => {
     run.controller?.abort();
     run.controller = undefined;
     if(!guestReady){if(vm)await vm.destroy().catch(()=>{});vm=undefined;releaseGuestOwnership();}
+    if (!cancelled && !guestReady) guestUnavailable = true;
     run.infrastructureFailure=true;
     if(earlier)latestRuns.set(lesson.id,earlier);else latestRuns.delete(lesson.id);
     infrastructureError=cancelled?'':'Could not start the run: '+error.message;
@@ -636,6 +638,7 @@ $('restart').onclick = async () => {
   const old = vm;
   vm = undefined;
   guestReady = false;
+  guestUnavailable = false;
   showRun();
   try {
     await old.destroy();releaseGuestOwnership();
@@ -666,18 +669,18 @@ function loadStoredRun(name){if(latestRuns.has(name))return;try{const saved=JSON
 const api = {
  currentLesson: () => lesson,
  isBusy: () => Boolean(activeRun || resetting || starting || maintenance || manualShellBusy || manualShellTouched),
- state: () => ({ready:guestReady,busy:Boolean(activeRun || resetting || starting || maintenance || manualShellBusy),idleEligible:!manualShellTouched,detail:manualShellBusy?'A Linux shell command is running. Use Interrupt shell command in the shell tools to stop it before freeing memory.':startupMessage||activeRun?.message||'',phase:maintenance?'Saving files':starting||activeRun?.controller?'Starting':manualShellBusy?'Shell running':activeRun?'Running':guestReady?'Ready':'Stopped'}),
+ state: () => ({ready:guestReady,unavailable:guestUnavailable,busy:Boolean(activeRun || resetting || starting || maintenance || manualShellBusy),idleEligible:!manualShellTouched,detail:manualShellBusy?'A Linux shell command is running. Use Interrupt shell command in the shell tools to stop it before freeing memory.':startupMessage||activeRun?.message||'',phase:maintenance?'Saving files':starting||activeRun?.controller?'Starting':manualShellBusy?'Shell running':activeRun?'Running':guestReady?'Ready':'Stopped'}),
  async start(){
   if(guestReady)return;
   if(starting||activeRun||maintenance)throw Error('Wait for the current runner action to finish.');
   starting=true;showRun();const run={controller:new AbortController(),message:''};
-  try{await bootLinux(run);}catch(error){run.controller.abort();if(vm)await vm.destroy().catch(()=>{});vm=undefined;guestReady=false;releaseGuestOwnership();throw error;}finally{starting=false;startupMessage='';showRun();}
+  try{await bootLinux(run);}catch(error){run.controller.abort();if(vm)await vm.destroy().catch(()=>{});vm=undefined;guestReady=false;guestUnavailable=true;releaseGuestOwnership();throw error;}finally{starting=false;startupMessage='';showRun();}
  },
  async freeMemory(){
   if(!guestReady)return;
   if(activeRun||starting||resetting||maintenance||manualShellBusy)throw Error('Finish or interrupt the active experiment or shell command first.');
   maintenance=true;showRun();
-  try{await saveGuestFiles(vm,course.slug);await vm.destroy();releaseGuestOwnership();vm=undefined;guestReady=false;manualShellTouched=false;manualShellBusy=false;line='';shellText='Linux stopped. Your guest files are saved and restore on the next start.';}finally{maintenance=false;showRun();}
+  try{await saveGuestFiles(vm,course.slug);await vm.destroy();releaseGuestOwnership();vm=undefined;guestReady=false;guestUnavailable=false;manualShellTouched=false;manualShellBusy=false;line='';shellText='Linux stopped. Your guest files are saved and restore on the next start.';}finally{maintenance=false;showRun();}
  },
  async downloadFiles(){
   if(!guestReady||activeRun||starting||resetting||maintenance||manualShellBusy)throw Error('Finish the experiment or shell command before downloading guest files.');
