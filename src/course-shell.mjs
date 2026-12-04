@@ -171,6 +171,8 @@ export function mountCourseShell({ course, references, api }) {
   dialog.querySelector("[data-start]").onclick = start;
   dialog.querySelector("[data-free]").onclick = () => free();
   function update() {
+    // A disabled/hidden focused control must not strand keyboard focus on the body.
+    const focusedAction = document.activeElement;
     const state = api.state();
     $("saved-files-tools").hidden = state.ready || state.busy || stopping;
     $("runner-summary").textContent = stopping ? "Saving files" : state.phase;
@@ -197,6 +199,10 @@ export function mountCourseShell({ course, references, api }) {
       !state.ready || state.busy || stopping;
     dialog.querySelector("[data-download-files]").disabled =
       !state.ready || state.busy || stopping;
+    if (runnerPanel.opened() && dialog.contains(focusedAction) &&
+        (focusedAction.closest("[hidden]") || focusedAction.disabled) &&
+        !document.querySelector("dialog[open]"))
+      dialog.querySelector("[data-close]").focus();
   }
   window.labControls = {
     confirmStart: async () => {
