@@ -212,7 +212,9 @@ const { createReadStream } = require("node:fs");
     await expect(p.locator("#lesson-complete")).toBeChecked();
     await offlineBadge(p, "saved", "ready for offline use");
     await p.locator("#code-runner-open").click();
-    await p.locator("[data-start]").click();
+    await p.locator("#code-runner-dialog [data-start]").focus();
+    await p.keyboard.press("Enter");
+    await expect(p.locator("#code-runner-dialog [data-close]")).toBeFocused();
     await p.locator("#code-runner-dialog [data-close]").click();
     await runnerBadge(p, "busy");
     await expect(p.locator(".lab-runner-icon .lab-header-badge svg")).toHaveCSS("animation-name", "lab-status-spin");
@@ -288,7 +290,9 @@ const { createReadStream } = require("node:fs");
     await expect(p.locator("#runner-summary")).toHaveText("Shell running");
     await expect(p.locator("#command")).toBeEnabled({ timeout: 30000 });
     await p.locator("#code-runner-open").click();
-    await p.locator("[data-free]").click();
+    await p.locator("#code-runner-dialog [data-free]").focus();
+    await p.keyboard.press("Enter");
+    await expect(p.locator("#code-runner-dialog [data-close]")).toBeFocused();
     await expect(p.locator("#runner-summary")).toHaveText("Stopped", {
       timeout: 120000,
     });

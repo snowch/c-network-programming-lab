@@ -74,3 +74,15 @@ or checking for newer releases. A retained complete copy stays ready after an
 update check; explicit transfer/verification and resumable paused downloads are
 separate. Retain the existing new-release notification dot independently of
 the readiness badge. The dialog retains all release and recovery details.
+
+
+### Runner panel keyboard focus
+
+The anchored runner panel stays within the viewport while the underlying page
+scrolls. Escape or Close returns focus to the opening control and reveals it
+if it scrolled offscreen. When a runner action becomes disabled or hidden
+during preparation or release, focus moves to the stable Close button only
+if that action had focus; asynchronous state changes must not steal outside
+focus. The panel regression exercises actual wheel scrolling in native and
+fallback modes, and the real guest journey checks keyboard Start and Free
+memory focus handoff without changing execution or saved-file semantics.
